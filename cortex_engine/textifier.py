@@ -2234,11 +2234,14 @@ class DocumentTextifier:
             "Extract 10-15 photo tags from this image description. "
             "Return ONLY a comma-separated list. Each tag should be 1-2 "
             "simple lowercase words (no underscores, no hyphens). "
-            "Good tags: specific subjects, species, colours, season, "
-            "location type, weather. "
-            "Do NOT include photography jargon (bokeh, depth of field, "
-            "backlit, composition, close up) or vague words (atmosphere, "
-            "mood, scene, tones). Maximum 15 tags.\n\n"
+            "Good tags: specific subjects, species, objects, activities, "
+            "season, location type (beach, market, forest). "
+            "Do NOT include colours (blue, green, white...), weather or sky "
+            "(cloudy, clear sky), time of day (morning, afternoon, dusk), "
+            "light (sunny, dark), place names (city, state, country: these "
+            "live in the location fields), photography jargon (bokeh, depth "
+            "of field, backlit, composition, close up) or vague words "
+            "(atmosphere, mood, scene, tones). Maximum 15 tags.\n\n"
             + anchor_section
             + f"Description: {description}"
         )
@@ -2302,6 +2305,16 @@ class DocumentTextifier:
             logger.warning(f"Ollama keyword extraction failed: {e}")
             return None
 
+    @staticmethod
+    def _drop_noise_keywords(keywords: List[str]) -> List[str]:
+        """Drop colour/weather/time-of-day noise words (Paul 2026-10-29). List: ~/photo-audit/noise-words.txt, one per line."""
+        try:
+            path = os.path.expanduser(os.getenv("CORTEX_PHOTO_NOISE_WORDS", "~/photo-audit/noise-words.txt"))
+            noise = {l.strip().lower().replace("_", " ") for l in open(path, encoding="utf-8") if l.strip()}
+        except OSError:
+            return keywords
+        return [k for k in keywords if k.lower().replace("_", " ") not in noise]
+
     def extract_keywords(self, description: str, anchor_keywords: Optional[List[str]] = None) -> List[str]:
         """Extract flat keywords from an image description using a text LLM.
 
@@ -2330,7 +2343,8 @@ class DocumentTextifier:
             return self._extract_keywords_simple(description)
 
         try:
-            # Parse comma-separated keywords, clean up
+            # Parse comma-separated keywords, clean up. Drop a chatty preamble ("Here is the list of photo tags:") the model sometimes adds.
+            raw = re.sub(r"(?is)^\s*here (is|are)[^:\n]*:\s*", "", raw)
             keywords = [k.strip().lower().strip('"\'') for k in raw.split(",")]
             # Replace underscores with spaces
             keywords = [k.replace("_", " ") for k in keywords]
@@ -2347,7 +2361,7 @@ class DocumentTextifier:
                 if k and len(k) > 1 and len(k) < 50 and k not in _jargon
             ]
             # Cap at 15
-            keywords = keywords[:15]
+            keywords = self._drop_noise_keywords(keywords)[:15]
             if keywords:
                 return keywords
             # If LLM returned something unparseable, fall back
