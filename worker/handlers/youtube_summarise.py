@@ -72,7 +72,8 @@ MODE_PROMPTS = {
     "summary": (
         "Provide a clear, well-structured summary of the video content. "
         "Include the main topic, key points discussed, and any conclusions or takeaways. "
-        "Aim for 3-5 paragraphs."
+        "Aim for 3-5 paragraphs. Start directly with the content: no preamble such as "
+        "'Certainly' or 'Here is a summary', and no closing offer of further help."
     ),
     "timestamps": (
         "List the key moments and topics in this video with timestamps. "
@@ -977,6 +978,130 @@ def _summarise_transcript_chunks(
     return chunk_results
 
 
+# ── Model chatter and credibility (Paul 2026-11-09) ──
+
+_CHATTER_OPEN = re.compile(r"^(?:certainly|sure(?: thing)?|of course|absolutely|okay|ok|great(?: question)?|"
+                           r"happy to help|no problem)\s*[!,.:]+\s*", re.I)
+_CHATTER_LEAD = re.compile(
+    r"^(?:here(?:'s| is| are)|below is|below are|the following is|i(?:'ve| have) (?:prepared|written|created)|"
+    r"i(?:'d| would) be happy to)\b[^\n]{0,160}\b(?:summary|summari[sz]e|overview|breakdown|transcript|notes|"
+    r"timestamps|key (?:points|moments)|action items|recap)\b[^\n]{0,80}$", re.I)
+_CHATTER_CLOSE = re.compile(
+    r"^(?:let me know|i hope (?:this|that) helps|hope (?:this|that) helps|would you like (?:me|a|an|more)|"
+    r"feel free to|if you(?:'d| would) like (?:me|more|a)|do you want me to|should i )", re.I)
+
+
+def strip_ai_chatter(text: str) -> str:
+    """Remove the model's own framing ("Certainly! Here's a clear summary of the video:", "Let me know if ...")
+    from a generated section. The content itself is never rewritten."""
+    lines = (text or "").strip().splitlines()
+    while lines:
+        first = lines[0].strip()
+        if not first or set(first) <= set("-*_ "):
+            lines.pop(0)
+            continue
+        rest = _CHATTER_OPEN.sub("", first)
+        bare = rest.strip("*_# ").strip()
+        if not bare or _CHATTER_LEAD.match(bare):
+            lines.pop(0)
+            continue
+        if rest != first:
+            lines[0] = rest
+        break
+    while lines:
+        last = lines[-1].strip()
+        if not last or set(last) <= set("-*_ ") or _CHATTER_CLOSE.match(last.strip("*_ ")):
+            lines.pop()
+            continue
+        break
+    return "\n".join(lines).strip()
+
+
+_GENERATED_HEADINGS = {label.casefold() for label in ("Summary", "Key Timestamps", "Meeting Notes", "Action Items",
+                                                        "Transcript")}
+
+
+def clean_report_text(report: str) -> str:
+    """strip_ai_chatter applied to every generated section of a finished report (### Summary, #### Summary in a
+    chunk, ...). Headings, metadata, the description and comments are left exactly as they are."""
+    out, body, heading = [], [], None
+
+    def flush():
+        raw = "\n".join(body)
+        cleaned = strip_ai_chatter(raw) if heading is not None and heading.casefold() in _GENERATED_HEADINGS else None
+        if cleaned is None or cleaned == raw.strip():
+            out.extend(body)          # nothing to remove: leave the section byte for byte
+            return
+        if body and not body[0].strip():
+            out.append("")
+        out.extend(cleaned.splitlines())
+        if body and not body[-1].strip():
+            out.append("")
+
+    for line in (report or "").splitlines():
+        m = re.match(r"^#{2,4}\s+(.+?)\s*$", line)
+        if m:
+            flush()
+            out.append(line)
+            body, heading = [], m.group(1)
+        else:
+            body.append(line)
+    flush()
+    text = "\n".join(out)
+    return text + ("\n" if report.endswith("\n") else "")
+
+
+def ensure_credibility(report: str) -> str:
+    """Add the credibility heading to an existing report that lacks it (rated on its **Author / channel:** line),
+    in the frontmatter and under each video's **URL:** line. A report that already has one is returned unchanged."""
+    if "**Credibility:**" in report or not report.startswith("---\n"):
+        return report
+    lines = report.splitlines()
+    rated, out, author = [], [], ""
+    for line in lines:
+        m = re.match(r"^\*\*Author / channel:\*\*\s*(.+?)\s*$", line)
+        if m:
+            author = m.group(1)
+        out.append(line)
+        if line.startswith("**URL:**"):
+            cred = video_credibility(author)
+            if cred is None:
+                return report
+            rated.append(cred)
+            out.append(f"**Credibility:** {cred['tier_label']} (tier {cred['tier']} of 5). {cred.get('reason', '')}".rstrip())
+            author = ""
+    if not rated:
+        return report
+    low = min(rated, key=lambda r: r["tier"])
+    end = out.index("---", 1)
+    fm = [line for line in out[1:end] if not line.startswith(("credibility_tier:", "credibility_label:"))]
+    fm += [f"credibility_tier: {low['tier']}", f"credibility_label: {json.dumps(low['tier_label'], ensure_ascii=False)}"]
+    text = "\n".join(["---", *fm, *out[end:]])
+    return text + ("\n" if report.endswith("\n") else "")
+
+
+def _credtier_rules():
+    """credtier rules (nemoclaw_ops/services/credtier via ~/hermes-credibility), or None when unavailable."""
+    import importlib
+    import sys
+    base = Path.home() / "hermes-credibility"
+    if not (base / "credtier" / "rules.py").exists():
+        return None
+    if str(base) not in sys.path:
+        sys.path.insert(0, str(base))
+    try:
+        return importlib.import_module("credtier.rules")
+    except Exception as exc:  # noqa: BLE001 -- a rating problem must never stop a summary
+        logger.warning("credibility rules unavailable: %s", exc)
+        return None
+
+
+def video_credibility(author: str, author_url: str = "", title: str = "") -> dict | None:
+    """Credibility record for one video (rated on its channel), or None when the rules cannot be loaded."""
+    rules = _credtier_rules()
+    return rules.video_rec(author, author_url, title) if rules else None
+
+
 # ── Report builder ──
 
 MODE_LABELS = {
@@ -1009,6 +1134,16 @@ def _build_report(results: list[dict], output_modes: list[str], api_choice: str,
     ]
     if language:
         lines.append(f"language: {json.dumps(language, ensure_ascii=False)}")
+    for result in results:
+        if "credibility" not in result:
+            result["credibility"] = video_credibility(result.get("author", ""), result.get("author_url", ""),
+                                                      result.get("video_title", ""))
+    rated = [r["credibility"] for r in results if r.get("credibility")]
+    if rated and len(rated) == len(results):
+        # a report of several videos is only as credible as its weakest source
+        low = min(rated, key=lambda r: r["tier"])
+        lines += [f"credibility_tier: {low['tier']}",
+                  f"credibility_label: {json.dumps(low['tier_label'], ensure_ascii=False)}"]
     lines += ["---", ""]
     # Title/date/API already live in the frontmatter; a single-video report
     # goes straight to its video heading instead of repeating them.
@@ -1033,6 +1168,9 @@ def _build_report(results: list[dict], output_modes: list[str], api_choice: str,
         if author:
             lines.append(f"**Author / channel:** {author}")
         lines.append(f"**URL:** {url}")
+        if result.get("credibility"):
+            cred = result["credibility"]
+            lines.append(f"**Credibility:** {cred['tier_label']} (tier {cred['tier']} of 5). {cred.get('reason', '')}".rstrip())
         if chunk_results:
             lines.append(f"**Processed as:** {len(chunk_results)} time chunk(s)")
         lines.append("")
@@ -1049,7 +1187,7 @@ def _build_report(results: list[dict], output_modes: list[str], api_choice: str,
                 sections = chunk.get("sections", {})
                 for mode in output_modes:
                     label = MODE_LABELS.get(mode, mode)
-                    content = sections.get(mode, "[Not generated]")
+                    content = strip_ai_chatter(sections.get(mode, "")) or "[Not generated]"
                     lines.append(f"#### {label}")
                     lines.append(content)
                     lines.append("")
@@ -1057,7 +1195,7 @@ def _build_report(results: list[dict], output_modes: list[str], api_choice: str,
             sections = result.get("sections", {})
             for mode in output_modes:
                 label = MODE_LABELS.get(mode, mode)
-                content = sections.get(mode, "[Not generated]")
+                content = strip_ai_chatter(sections.get(mode, "")) or "[Not generated]"
                 lines.append(f"### {label}")
                 lines.append(content)
                 lines.append("")

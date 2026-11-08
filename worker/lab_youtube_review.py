@@ -78,6 +78,9 @@ def decide(review_id: str, action: str, topic: str = "") -> dict:
     if not staged.is_file() or staged.parent.resolve() != direct.STAGING.resolve():
         raise ValueError("Staged draft is missing or outside the review folder")
     text = staged.read_text(encoding="utf-8")
+    # Paul 2026-11-09: no model chatter ("Certainly! Here's a summary ...") and a credibility heading in every note
+    from worker.handlers import youtube_summarise
+    text = youtube_summarise.ensure_credibility(youtube_summarise.clean_report_text(text))
     selected = topic or entry.get("selected_topic") or entry.get("suggested_topic") or "Undecided"
     label, slug = normalize_topic(selected)
 

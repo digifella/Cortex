@@ -144,6 +144,7 @@ def _write_staged_note(report: str, title: str, urls: list[str], key: str) -> tu
     video_id = youtube_summarise._youtube_video_id(urls[0])
     name = f"{datetime.now().date()}-{video_id}-{youtube_summarise._safe_filename(title)}.md"
     path = STAGING / name
+    report = youtube_summarise.ensure_credibility(youtube_summarise.clean_report_text(report))
     topic, _group = classify_slug_safe(title, report[:4000])
     if not report.startswith("---\n"):
         raise RuntimeError("Gemini report has no frontmatter")
@@ -212,7 +213,8 @@ def process_message(graph: LabGraphClient, item: dict, state: dict) -> bool:
         _save_state(state)
 
     if not entry.get("mail_sent"):
-        report = Path(entry["result_path"]).read_text(encoding="utf-8")
+        report = youtube_summarise.ensure_credibility(youtube_summarise.clean_report_text(
+            Path(entry["result_path"]).read_text(encoding="utf-8")))
         graph.send_reply(OWNER, f"Lab YouTube draft for review — {entry['title']}",
                          f"Suggested topic: {entry['suggested_topic']}\n"
                          f"Review ID: {key}\nStatus: pending publication decision\n\n" + report)
