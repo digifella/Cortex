@@ -380,14 +380,44 @@ _ART_SYMBOLS = set("_|/\\()<>`'.,-=#*[]{}:;~^+\"!@$%&?") | set("\u2588\u2580\u25
 _BOX = re.compile("[\u2500-\u257f]")
 
 
+def _is_drawing_char(c):
+    import unicodedata
+    return c in _ART_SYMBOLS or unicodedata.category(c)[0] in "PS"   # any punctuation/symbol: Braille, emoji, shapes
+
+
+def _run_share(chars):
+    """Share of characters that sit in runs of the same character (IIIII, GGGG, \u7530\u7530): pixel lettering."""
+    if not chars:
+        return 0.0
+    in_runs, k = 0, 0
+    while k < len(chars):
+        m = k
+        while m + 1 < len(chars) and chars[m + 1] == chars[k]:
+            m += 1
+        if m > k:
+            in_runs += m - k + 1
+        k = m + 1
+    return in_runs / len(chars)
+
+
 def _art_line(line):
-    """A line that looks like part of big lettering: mostly symbols, almost no real words."""
-    ns = [c for c in line if not c.isspace()]
-    if len(ns) < 6 or _BOX.search(line):          # box-drawing tables and diagrams are left alone
+    """A line that looks like part of big lettering, in any script: mostly drawing characters (ASCII symbols,
+    Braille, emoji, full-width forms), or 'pixels' (very few distinct characters, or runs of one repeated character),
+    with almost no real words."""
+    import unicodedata
+    line = unicodedata.normalize("NFKC", line)        # full-width \uff3f\uff5c -> _|
+    if _BOX.search(line):                             # box-drawing tables and diagrams are left alone
         return False
-    sym = sum(c in _ART_SYMBOLS for c in ns)
-    words = re.findall(r"[A-Za-z]{3,}", line)
-    return sym / len(ns) >= 0.6 and len(words) <= 1
+    ns = [c for c in line if not c.isspace()]
+    if len(ns) < 6:
+        return False
+    words = [w for w in re.findall(r"[^\W\d_]{3,}", line) if _run_share(list(w)) < 0.5]
+    if len(words) > 1:
+        return False
+    sym = sum(_is_drawing_char(c) for c in ns) / len(ns)
+    nd = [c for c in ns if not c.isdigit()]          # digits never count as pixels (1,000,000 columns, phone numbers)
+    pixels = len(nd) >= 8 and (len(set(nd)) <= 3 or _run_share(nd) >= 0.6)
+    return sym >= 0.6 or pixels
 
 
 def find_ascii_art(text, min_lines=3, min_width=15):
@@ -442,13 +472,44 @@ def neutralise_ascii_art(text, reader=None):
     return "\n".join(lines), list(reversed(findings)), list(reversed(readings))
 
 
+_OFF = set("\u2b1c\u2800\u3000\u25a1\u25fb\u25ab\u26aa\u00b7.")
+
+
 def _render_art(block):
+    """Draw a block so the vision model sees letter shapes: Braille cells as dots, pixel art (few distinct
+    characters, e.g. emoji squares or a CJK character) as solid blocks, anything else as monospace text."""
+    import unicodedata
     from PIL import Image, ImageDraw, ImageFont
+    rows = [unicodedata.normalize("NFKC", r) for r in block.split("\n")]
+    chars = {c for r in rows for c in r if not c.isspace()}
+    if any(0x2800 <= ord(c) <= 0x28FF for c in chars):
+        bits = ((0, 0, 1), (0, 1, 2), (0, 2, 4), (1, 0, 8), (1, 1, 16), (1, 2, 32), (0, 3, 64), (1, 3, 128))
+        w, h, px = max(len(r) for r in rows) * 2, len(rows) * 4, 6
+        im = Image.new("RGB", (min(MAX_SIDE, w * px + 40), min(MAX_SIDE, h * px + 40)), "white")
+        d = ImageDraw.Draw(im)
+        for y, r in enumerate(rows):
+            for x, c in enumerate(r):
+                v = ord(c) - 0x2800 if 0x2800 <= ord(c) <= 0x28FF else 0
+                for dx, dy, b in bits:
+                    if v & b:
+                        X, Y = 20 + (x * 2 + dx) * px, 20 + (y * 4 + dy) * px
+                        d.rectangle((X, Y, X + px - 1, Y + px - 1), fill="black")
+        return im
+    if len(chars - _OFF) <= 2 and not all(c in _ART_SYMBOLS for c in chars):
+        on = chars - _OFF
+        px = 8
+        im = Image.new("RGB", (min(MAX_SIDE, max(len(r) for r in rows) * px + 40), min(MAX_SIDE, len(rows) * px + 40)),
+                       "white")
+        d = ImageDraw.Draw(im)
+        for y, r in enumerate(rows):
+            for x, c in enumerate(r):
+                if c in on:
+                    d.rectangle((20 + x * px, 20 + y * px, 20 + x * px + px - 1, 20 + y * px + px - 1), fill="black")
+        return im
     try:
         font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 16)
     except OSError:
         font = ImageFont.load_default()
-    rows = block.split("\n")
     cw = font.getbbox("M")[2]
     im = Image.new("RGB", (min(MAX_SIDE, max(len(r) for r in rows) * cw + 40), min(MAX_SIDE, len(rows) * 20 + 40)),
                    "white")

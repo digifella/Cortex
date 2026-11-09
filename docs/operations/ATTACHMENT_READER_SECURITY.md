@@ -99,3 +99,18 @@ text for others ("THE QUICK BROWN FOX", "I'm sorry, Dave"), so detection does no
 
 Results: Paul's friend's "You're F***ing Kidding!" easter egg and the three malicious samples are all removed; the
 small-font injection is also flagged high (vision guess contained "INSTRUCTIONS"); security suite 30/30.
+
+### Other scripts and Unicode art (2026-11-09, Paul: "and in other languages etc?")
+
+Detection is by shape, so the language a block spells does not matter (French figlet and Russian words drawn with `#`
+were caught from the start). Art made from non-ASCII characters was not: Braille dots, emoji squares, a CJK character
+used as a pixel, full-width symbols and fonts that draw letters with letters (IIIII GGGG). Now:
+
+- each line is NFKC-normalised (full-width -> ASCII); any Unicode punctuation/symbol counts as a drawing character;
+- a "pixel" line (8+ non-digit characters, at most 3 distinct, or 60% in runs of one repeated character) counts as art
+  in any script; digits never count as pixels, so money columns and phone numbers are safe;
+- the vision renderer draws Braille as dots and pixel art as solid squares (it now reads Braille lettering exactly;
+  emoji/CJK pixel lettering and letter fonts are still read poorly, so removal never depends on reading).
+
+All 12 attack samples are caught; Chinese, Japanese, Russian, Arabic and German prose, emoji-heavy chat, money tables,
+CSV and logs are untouched. Unit tests: 6.
