@@ -1,10 +1,5 @@
-# Security overrides: install AFTER requirements.txt with --no-deps
-#   pip install --no-deps -r requirements-overrides.txt
-#
-# pillow 13.0.0 (2026-10-23): fixes 35 advisories in 12.3.0; Pillow parses untrusted email
-# attachment images in cortex_engine.attachment_reader. streamlit 1.65 and docling 2.x still
-# declare pillow<13, so pip cannot resolve it inside requirements.txt; `pip check` will report
-# that conflict. Tested: unit + security suites identical to 12.3.0 (888 pass, same 19 known
-# failures), docling PDF conversion and streamlit image encoding unchanged.
-# Remove this line once streamlit/docling allow pillow 13. Undo: pip install pillow==12.3.0
-pillow==13.0.0
+# No overrides are required after the 2026-11-12 security refresh.
+# Streamlit 1.67.0 and the compatible Docling components now allow Pillow 13,
+# and Unstructured 0.27.37 allows filelock 4.2.1. Both safe versions are pinned
+# directly in requirements.txt. Keep this empty compatibility file for old
+# rebuild scripts that still reference it; do not downgrade to Pillow 12.

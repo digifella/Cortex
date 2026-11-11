@@ -6,6 +6,16 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security — 2026-11-12
+
+- Update Authlib, filelock, joserfc, NLTK, OAuthLib, pyasn1, pypdf and Tornado to the patched
+  versions identified by the current dependency alerts. Preserve the installed Pillow 13
+  security fix in the rebuild requirements. Compatible Streamlit, Unstructured and Docling
+  component releases remove the old Pillow/filelock caps, so resolver overrides are no longer
+  required.
+- Repair and verification records are in the companion nemoclaw_ops repository's
+  `docs/2026-11-12-dependency-alert-remediation.md`.
+
 
 
 ## v6.7.1 - 2026-10-23
