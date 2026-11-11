@@ -14,7 +14,7 @@ pytest-benchmark==5.1.0        # Performance benchmarking
 # Code Quality
 black==26.10.1                 # Code formatting
 isort==5.13.2                  # Import sorting
-pylint==3.3.2                  # Static code analysis
+pylint==4.0.9                  # Static code analysis
 flake8==7.1.1                  # Style guide enforcement
 mypy==1.13.0                   # Type checking
 bandit==1.8.0                  # Security linting

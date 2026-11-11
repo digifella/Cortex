@@ -15,6 +15,9 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   required.
 - Repair and verification records are in the companion nemoclaw_ops repository's
   `docs/2026-11-12-dependency-alert-remediation.md`.
+- Synchronize the Brotli/setuptools rebuild pins with the patched live versions and update
+  development-only Pylint to 4.0.9. Five ChromaDB/DiskCache advisories currently have no published
+  patched version; they remain recorded for follow-up rather than dismissed.
 
 
 

@@ -26,7 +26,7 @@ bcrypt==5.0.0
 beautifulsoup4==4.14.3
 black==26.10.1
 blis==0.7.11
-brotli==1.2.0
+brotli==1.2.1
 build==1.6.1
 cachetools==5.5.2
 catalogue==2.0.10
@@ -276,7 +276,7 @@ scikit-learn==1.7.0
 scipy==1.17.1
 semchunk==2.2.2
 sentence-transformers==6.1.0
-setuptools==84.0.0
+setuptools==84.1.0
 shapely==2.2.0
 shellingham==1.5.4
 six==1.17.0
