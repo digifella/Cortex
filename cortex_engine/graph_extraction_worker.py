@@ -1,7 +1,7 @@
 # ## File: graph_extraction_worker.py
 # Version: 2.1.1 ("Verbose Debugging")
 # Date: 2025-07-08
-# Purpose: A robust worker script using the outlines library.
+# Purpose: Guided graph extraction using Ollama's native structured output.
 #          - FIX (v2.1.1): Added verbose print statements to stderr for debugging
 #            the inputs and outputs of the extraction process.
 
@@ -9,9 +9,8 @@ import sys
 import argparse
 import json
 import ollama
-from outlines.models.ollama import Ollama
-from outlines import Generator
-from outlines.types import JsonSchema
+from jsonschema.validators import validator_for
+from referencing import Registry
 
 from .utils.logging_utils import get_logger
 
@@ -28,6 +27,12 @@ def main():
     args = parser.parse_args()
 
     try:
+        schema = json.loads(args.schema_str)
+        if not isinstance(schema, dict):
+            raise ValueError("JSON schema must be an object.")
+        validator_class = validator_for(schema)
+        validator_class.check_schema(schema)
+        validator = validator_class(schema, registry=Registry())
         prompt = sys.stdin.read()
         client = ollama.Client()
 
@@ -46,10 +51,10 @@ def main():
         print("-------------------------------------------------", file=sys.stderr)
         # --- END: v2.1.1 DEBUGGING ADDITION ---
 
-        model = Ollama(model_name=args.model_name, client=client)
-
-        generator = Generator(model, JsonSchema(args.schema_str))
-        generated_json_str = generator(prompt)
+        response = client.generate(model=args.model_name, prompt=prompt, format=schema)
+        generated_json_str = response.response
+        # Local $defs resolve normally; external schema references are never fetched.
+        validator.validate(json.loads(generated_json_str))
 
         # --- START: v2.1.1 DEBUGGING ADDITION ---
         # Log the raw generated output

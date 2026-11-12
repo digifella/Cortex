@@ -6,6 +6,14 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security — 2026-11-13
+
+- Replace the legacy graph worker's Outlines generator with Ollama's native JSON-schema output
+  and local schema validation. Reject invalid results without printing success output, and
+  disable external schema-reference retrieval.
+- Remove Outlines and its pickle-backed DiskCache dependency from runtime requirements.
+  Four upstream-unpatched ChromaDB advisories remain under the existing embedded-only deployment.
+
 ### Security — 2026-11-12
 
 - Update Authlib, filelock, joserfc, NLTK, OAuthLib, pyasn1, pypdf and Tornado to the patched
