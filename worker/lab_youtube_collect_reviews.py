@@ -14,6 +14,8 @@ from worker import lab_youtube_review as review
 
 SP4 = "paul@100.71.168.3"
 KEY = Path.home() / ".ssh/fastfella_recovery_ed25519"
+# 2026-11-15: Hermes's 12 Nov update relaunches scripts under a managed Python without `requests`; this env var
+# keeps the handler on sp4's system Python (see nemoclaw_ops/docs/2026-11-15-lab-youtube-cards-fix.md).
 CARD_HANDLER = "/home/paul/.hermes/hermes-agent/plugins/platforms/discord/lab_review_cards.py"
 FILENAME = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{32}\.json")
 READ_REMOTE = (
@@ -41,7 +43,7 @@ def _ssh(code: str, filename: str = "") -> str:
 
 def _card_status(review_id: str, status: str) -> None:
     command = ["ssh", "-i", str(KEY), "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-               SP4, "python3", CARD_HANDLER, "status", review_id, status]
+               SP4, "env", "HERMES_DISABLE_LAZY_INSTALLS=1", "python3", CARD_HANDLER, "status", review_id, status]
     result = subprocess.run(command, capture_output=True, text=True, timeout=35, check=False)
     if result.returncode:
         raise RuntimeError(f"SP4 review card update failed (rc={result.returncode})")

@@ -11,6 +11,8 @@ from worker.lab_youtube_review import DOMAIN_SLUGS, TOPICS, normalize_topic, pen
 
 SP4 = "paul@100.71.168.3"
 KEY = Path.home() / ".ssh/fastfella_recovery_ed25519"
+# 2026-11-15: Hermes's 12 Nov update relaunches scripts under a managed Python without `requests`; this env var
+# keeps the handler on sp4's system Python (see nemoclaw_ops/docs/2026-11-15-lab-youtube-cards-fix.md).
 CARD_HANDLER = "/home/paul/.hermes/hermes-agent/plugins/platforms/discord/lab_review_cards.py"
 
 
@@ -39,7 +41,7 @@ def send_review_cards(items: list[dict]) -> int:
                    "topic": suggested, "topics": topics}
         result = subprocess.run(
             ["ssh", "-i", str(KEY), "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-             SP4, "python3", CARD_HANDLER, "send"],
+             SP4, "env", "HERMES_DISABLE_LAZY_INSTALLS=1", "python3", CARD_HANDLER, "send"],
             input=json.dumps(payload, ensure_ascii=False), text=True,
             capture_output=True, timeout=45, check=False,
         )
