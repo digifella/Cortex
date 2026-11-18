@@ -53,6 +53,33 @@ def send_review_cards(items: list[dict]) -> int:
     return len(items)
 
 
+def remind_review_cards(items: list[dict]) -> dict:
+    """Daily bring-forward (Paul 2026-11-19): cards for new drafts, and for drafts whose card has waited a day
+    without a decision, one header plus fresh cards at the bottom of the channel (the old card is retired by SP4)."""
+    if not items:
+        return {"new": [], "reminded": []}
+    topics = public_topics()
+    payload = []
+    for item in items:
+        try:
+            suggested, _slug = normalize_topic(str(item["topic"]))
+        except ValueError:
+            suggested = "Undecided"
+        payload.append({"id": item["id"], "title": item["title"], "topic": suggested, "topics": topics})
+    result = subprocess.run(
+        ["ssh", "-i", str(KEY), "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+         SP4, "env", "HERMES_DISABLE_LAZY_INSTALLS=1", "python3", CARD_HANDLER, "remind"],
+        input=json.dumps(payload, ensure_ascii=False), text=True,
+        capture_output=True, timeout=240, check=False,
+    )
+    if result.returncode:
+        raise RuntimeError(f"SP4 review-card reminder failed (rc={result.returncode}): {result.stderr[-300:]}")
+    reply = json.loads(result.stdout)
+    if not isinstance(reply.get("new"), list) or not isinstance(reply.get("reminded"), list):
+        raise RuntimeError("SP4 review-card reminder response invalid")
+    return reply
+
+
 def format_digest_pages(items: list[dict], *, new: bool = False) -> list[str]:
     """Keep every review ID visible and each Discord message safely below its limit."""
     if not items:
@@ -99,8 +126,9 @@ def main() -> int:
     messages = format_digest_pages(items)
     if args.send and not args.send_text:
         if items:
-            count = send_review_cards(items)
-            print(f"Sent or confirmed {count} per-video Lab review card(s) via Hermes Discord")
+            reply = remind_review_cards(items)
+            print(f"{len(items)} pending: {len(reply['new'])} new card(s), "
+                  f"{len(reply['reminded'])} overlooked card(s) brought forward via Hermes Discord")
         else:
             send(messages[0])
             print("Sent empty Lab review status via Hermes Discord")
