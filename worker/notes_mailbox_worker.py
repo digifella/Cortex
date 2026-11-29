@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import logging
 import signal
 import threading
@@ -84,6 +85,34 @@ class NotesMailboxConfig:
             graph_timeout=max(5, int(get("NOTES_GRAPH_TIMEOUT", "30") or "30")),
             public_review_vault_dir=get("NOTES_PUBLIC_REVIEW_VAULT_DIR", "/mnt/c/Users/paul/OneDrive - VentraIP Australia/Vault_OneDrive/Public_Review/notes"),
         )
+
+
+# WP8.8: no addresses in code. Paul keeps his own in ~/.config/shoebox/allowed-senders.txt (one per line).
+def _allowed_senders() -> set[str] | None:
+    """None = no allowlist file yet: the check is OFF (old behaviour) and a warning is logged."""
+    path = Path.home() / ".config/shoebox/allowed-senders.txt"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        logging.warning("sender allowlist %s missing: this mailbox accepts every sender", path)
+        return None
+    allowed = {x.strip().lower() for x in lines if x.strip() and not x.strip().startswith("#")}
+    return allowed or None
+
+
+def _notify_held(mailbox: str, sender: str, subject: str, path: str) -> None:
+    """One Discord line (Paul acts on it: release by adding the sender to allowed-senders.txt). Best effort."""
+    import subprocess
+    clean = lambda t: "".join(ch for ch in t if ch.isprintable())[:80]
+    text = (f"{mailbox.split('@')[0]}@ held a message from {clean(sender) or '(no sender)'}: \"{clean(subject)}\". "
+            f"Not indexed. If it is yours, add the address to ~/.config/shoebox/allowed-senders.txt on Fastfella and "
+            f"forward it again. Held copy: {Path(path).name}")
+    try:
+        subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "sp4",
+                        "~/.hermes/hermes-agent/venv/bin/python -m hermes_cli.main send -q -t discord \"$(cat)\""],
+                       input=text, text=True, timeout=60, capture_output=True)
+    except Exception:  # noqa: BLE001
+        logging.warning("held-message notice not sent")
 
 
 class NotesMailboxProcessor:
@@ -247,6 +276,30 @@ class NotesMailboxProcessor:
                     "source_date_precision": "day"}
         return {}
 
+    def _hold_unknown_sender(self, message: dict[str, str]) -> dict[str, str] | None:
+        """WP8.8 (2026-11-29): only Paul's own addresses may put a document into the index. Anyone who learns notes@ or
+        intel@ could otherwise plant text (or hidden instructions) in his private knowledge. Other senders are HELD:
+        a 0600 JSON in <outbox>/../held (no attachments saved, no vault markdown, never indexed) and one Discord line.
+        Allowlist: ~/.config/shoebox/allowed-senders.txt (one address per line); NOTES_SENDER_ALLOWLIST=0 = off."""
+        if os.environ.get("NOTES_SENDER_ALLOWLIST", "1") == "0":
+            return None
+        sender = str(message.get("from_email") or "").strip().lower()
+        allowed = _allowed_senders()
+        if allowed is None or sender in allowed:
+            return None
+        held_dir = self.private_dir.parent / "held"
+        held_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        path = held_dir / f"{timestamp}_{self._safe_subject(message.get('subject', 'note'))}.json"
+        keep = {k: message.get(k) for k in ("graph_message_id", "from_name", "from_email", "subject", "received_at",
+                                            "text_body", "has_attachments")}
+        path.write_text(json.dumps({"mailbox_identity": self.config.mailbox_identity, "held": "unknown_sender",
+                                    "message": keep}, ensure_ascii=True, indent=2), encoding="utf-8")
+        path.chmod(0o600)
+        _notify_held(self.config.mailbox_identity, sender, str(message.get("subject") or ""), str(path))
+        return {"status": "held", "route": "held_unknown_sender", "reason": f"sender {sender or '(none)'} not allowlisted",
+                "vault_path": "", "mailbox_identity": self.config.mailbox_identity}
+
     def _write_vault_markdown(self, route: str, reason: str, message: dict[str, str]) -> str:
         target_dir = self.public_review_vault_dir if route == "public_review" else self.private_vault_dir
         title = self._title_from_message(message, route)
@@ -255,12 +308,16 @@ class NotesMailboxProcessor:
         return str(output_path)
 
     def process_message(self, message: dict[str, str]) -> dict[str, str]:
+        held = self._hold_unknown_sender(message)
+        if held:
+            return held
         route = self.classifier(message.get("subject", ""), message.get("text_body", ""))
         if route["route"] in {"unsupported_market_intel", "rejected_lab_result_error"}:
             return {
                 "status": "rejected",
                 "route": route["route"],
                 "reason": route["reason"],
+                "vault_path": "",
                 "mailbox_identity": self.config.mailbox_identity,
             }
 
