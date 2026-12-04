@@ -16,13 +16,13 @@ from cortex_engine.review_study_miner import _extract_authors_and_year
 
 _ROOT = Path(__file__).resolve().parent.parent
 _JSON_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
-_DEFAULT_GEMINI_MODEL = os.environ.get("CORTEX_INCLUDED_STUDY_GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
+_DEFAULT_GEMINI_MODEL = os.environ.get("CORTEX_INCLUDED_STUDY_GEMINI_MODEL", "").strip() or "gemini-3.8-flash"  # Paul 2026-12-05: 2.5 shut down 1 Dec 2026
 _DEFAULT_ANTHROPIC_MODEL = os.environ.get("CORTEX_INCLUDED_STUDY_ANTHROPIC_MODEL", "").strip() or "claude-sonnet-4-6"
 _MAX_INLINE_PDF_BYTES = 22 * 1024 * 1024
 _COMMON_GEMINI_ACCESS_TEST_MODELS = (
-    "gemini-2.5-flash",
-    "gemini-2.5-pro",
-    "gemini-3-flash-preview",
+    "gemini-3.8-flash",
+    "gemini-pro-latest",
+    "gemini-3.5-flash-lite",
 )
 _DEFAULT_EXTRACTION_SCOPE = "all_trials"
 _DEFAULT_OUTPUT_DETAIL = "reference_map"

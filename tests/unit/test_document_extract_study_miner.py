@@ -1297,7 +1297,7 @@ def test_included_study_defaults_prefer_anthropic_when_available():
 
     assert module._included_study_default_provider() == "anthropic"
     assert module._included_study_default_model("anthropic") == "claude-sonnet-4-6"
-    assert module._included_study_default_model("gemini") == "gemini-2.5-flash"
+    assert module._included_study_default_model("gemini") == "gemini-3.8-flash"
 
 
 def test_included_study_defaults_fall_back_to_gemini_when_anthropic_unavailable():

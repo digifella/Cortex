@@ -841,7 +841,7 @@ def _included_study_default_model(provider: str) -> str:
     provider_name = str(provider or "").strip().lower()
     if provider_name == "anthropic":
         return "claude-sonnet-4-6"
-    return "gemini-2.5-flash"
+    return "gemini-3.8-flash"
 
 
 def _included_study_slice_zip_bytes(slice_meta: Dict[str, Any], bibliography_text: str, extraction: Dict[str, Any] | None = None) -> bytes:

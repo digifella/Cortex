@@ -418,7 +418,7 @@ def validate_included_study_extract_input(input_data: Optional[Dict[str, Any]] =
     payload["provider"] = provider
 
     payload["model"] = str(
-        payload.get("model") or ("claude-sonnet-4-6" if provider == "anthropic" else "gemini-2.5-flash")
+        payload.get("model") or ("claude-sonnet-4-6" if provider == "anthropic" else "gemini-3.8-flash")  # 2.5 shut down 1 Dec 2026
     ).strip()
 
     fallback_provider = str(payload.get("fallback_provider") or "").strip().lower()

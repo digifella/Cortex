@@ -6,7 +6,7 @@ Summarises one or more YouTube videos using Gemini (native URL support) or Claud
 Deploy this file to the Cortex suite worker handlers directory.
 
 Dependencies (add to cortex_suite requirements):
-    google-generativeai
+    google-genai  (the supported Google SDK; google-generativeai was retired)
     youtube-transcript-api
     anthropic  (already present)
 
@@ -49,13 +49,55 @@ VAULT_NOTE_FILENAME_MAX = int(os.environ.get("NEMOCLAW_NOTE_FILENAME_MAX", "56")
 
 # ── API clients (lazy import) ──
 
+# Paul 2026-12-05: Google shut down Gemini 2.5 on 1 Dec 2026 (2.5 Flash was silently served by 3.5 Flash-Lite,
+# 2.5 Pro refused). Flash = Google's current Flash; Pro = Google's "latest Pro" alias. If the free-tier quota for
+# the chosen model runs out or Google says it is too busy, the call is retried once on Flash-Lite so a summary
+# still arrives. 3.8 Flash took ~170 s on a 17-min video (5 Dec test), so video calls get 300 s.
+GEMINI_MODELS = {"gemini-flash": "gemini-3.8-flash", "gemini-pro": "gemini-pro-latest"}
+GEMINI_QUOTA_FALLBACK = "gemini-3.5-flash-lite"
+
+
 def _gemini_client():
-    import google.generativeai as genai
+    from google import genai
     api_key = os.environ.get("GOOGLE_API_KEY", "")
     if not api_key:
         raise RuntimeError("GOOGLE_API_KEY not set in config.env")
-    genai.configure(api_key=api_key)
-    return genai
+    return genai.Client(api_key=api_key)
+
+
+def _gemini_model_id(model_name: str) -> str:
+    return GEMINI_MODELS.get(model_name, GEMINI_MODELS["gemini-flash"])
+
+
+def _is_gemini_quota_error(exc: Exception) -> bool:
+    """Quota used up (429) or the model too busy (503): worth one retry on Flash-Lite."""
+    text = str(exc or "")
+    return any(k in text for k in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE")) or "quota" in text.lower()
+
+
+def _gemini_generate(client, model_id: str, contents, *, timeout: int = 120, media_resolution: str = "") -> str:
+    """One generate_content call; on a quota error, one retry on the Flash-Lite fallback."""
+    from google.genai import types
+    config = types.GenerateContentConfig(
+        http_options=types.HttpOptions(timeout=timeout * 1000),
+        media_resolution=media_resolution or None,
+    )
+    try:
+        response = client.models.generate_content(model=model_id, contents=contents, config=config)
+    except Exception as exc:
+        if model_id == GEMINI_QUOTA_FALLBACK or not _is_gemini_quota_error(exc):
+            raise
+        logger.warning("Gemini quota hit on %s; retrying on %s: %s", model_id, GEMINI_QUOTA_FALLBACK, exc)
+        response = client.models.generate_content(model=GEMINI_QUOTA_FALLBACK, contents=contents, config=config)
+    text = (response.text or "").strip()
+    if not text:
+        raise RuntimeError(f"Gemini {model_id} returned no text")
+    return text
+
+
+def _youtube_part(url: str):
+    from google.genai import types
+    return types.Part(file_data=types.FileData(file_uri=url, mime_type="video/youtube"))
 
 
 def _anthropic_client():
@@ -102,8 +144,9 @@ MODE_PROMPTS = {
 
 MODEL_DETAILS = {
     "gemini-3.5-flash-lite": {"provider": "Google", "label": "Gemini 3.5 Flash-Lite"},
-    "gemini-flash": {"provider": "Google", "label": "Gemini 2.5 Flash"},
-    "gemini-pro": {"provider": "Google", "label": "Gemini 2.5 Pro"},
+    "gemini-3.8-flash": {"provider": "Google", "label": "Gemini 3.8 Flash"},
+    "gemini-flash": {"provider": "Google", "label": "Gemini 3.8 Flash"},
+    "gemini-pro": {"provider": "Google", "label": "Gemini Pro (latest)"},
     "claude-haiku": {"provider": "Anthropic", "label": "Claude Haiku"},
     "claude-sonnet": {"provider": "Anthropic", "label": "Claude Sonnet"},
 }
@@ -513,9 +556,8 @@ def _fallback_report_title(metadata: dict, index: int) -> str:
 
 
 def _generate_report_title_gemini(url: str, model_name: str, metadata: dict, sections: dict, language: str = "") -> str:
-    genai = _gemini_client()
-    model_id = "gemini-2.5-pro" if model_name == "gemini-pro" else "gemini-2.5-flash"
-    model = genai.GenerativeModel(model_id)
+    client = _gemini_client()
+    model_id = _gemini_model_id(model_name)
     lang_note = f" Write the title in {language}." if language else ""
     prompt = (
         "Create a concise, professional title for a written summary report of this YouTube clip. "
@@ -523,8 +565,7 @@ def _generate_report_title_gemini(url: str, model_name: str, metadata: dict, sec
         f"Return title text only. No quotes. No markdown.{lang_note}\n\n"
         + _title_context(url, metadata, sections)
     )
-    response = model.generate_content(prompt)
-    return (response.text or "").strip()
+    return _gemini_generate(client, model_id, prompt, timeout=60)
 
 
 def _generate_report_title_claude(url: str, model_name: str, metadata: dict, sections: dict, language: str = "") -> str:
@@ -608,68 +649,10 @@ def _sanitize_sections(sections: dict) -> dict:
 
 # ── Gemini path ──
 
-def _gemini_response_text(payload: dict) -> str:
-    parts = []
-    for candidate in payload.get("candidates") or []:
-        for part in candidate.get("content", {}).get("parts", []) or []:
-            text = part.get("text", "")
-            if text:
-                parts.append(text)
-    return "\n".join(parts).strip()
-
-
-def _generate_gemini_rest(
-    model_id: str,
-    prompt: str,
-    youtube_url: str,
-    *,
-    media_resolution: str = "",
-    timeout: int = 120,
-) -> str:
-    api_key = os.environ.get("GOOGLE_API_KEY", "")
-    if not api_key:
-        raise RuntimeError("GOOGLE_API_KEY not set in config.env")
-
-    body = {
-        "contents": [{
-            "parts": [
-                {"text": prompt},
-                {"file_data": {"file_uri": youtube_url}},
-            ],
-        }],
-    }
-    if media_resolution:
-        body["generation_config"] = {"media_resolution": media_resolution}
-
-    endpoint = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model_id}:generateContent?key={urllib.parse.quote(api_key)}"
-    )
-    req = urllib.request.Request(
-        endpoint,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Gemini REST error {exc.code}: {detail[:500]}") from exc
-
-    text = _gemini_response_text(payload)
-    if not text:
-        raise RuntimeError(f"Gemini REST returned no text: {json.dumps(payload)[:500]}")
-    return text
-
-
 def _summarise_gemini(url: str, model_name: str, output_modes: list[str], language: str = "") -> dict:
     """Use Gemini's native YouTube URL understanding."""
-    genai = _gemini_client()
-
-    model_id = "gemini-2.5-pro" if model_name == "gemini-pro" else "gemini-2.5-flash"
-    model = genai.GenerativeModel(model_id)
+    client = _gemini_client()
+    model_id = _gemini_model_id(model_name)
     gemini_url = _canonical_youtube_url(url)
     duration_seconds = _fetch_youtube_duration_seconds(gemini_url)
     use_lowres = bool(duration_seconds and duration_seconds >= LONG_VIDEO_LOWRES_SECONDS)
@@ -690,20 +673,13 @@ def _summarise_gemini(url: str, model_name: str, output_modes: list[str], langua
         )
         native_error = None
         try:
-            if use_lowres:
-                sections[mode] = _generate_gemini_rest(
-                    model_id,
-                    full_prompt,
-                    gemini_url,
-                    media_resolution=GEMINI_LOWRES_VALUE,
-                    timeout=180,
-                )
-            else:
-                response = model.generate_content([
-                    {"text": full_prompt},
-                    {"file_data": {"mime_type": "video/youtube", "file_uri": gemini_url}},
-                ], request_options={"timeout": 90})
-                sections[mode] = response.text.strip()
+            sections[mode] = _gemini_generate(
+                client,
+                model_id,
+                [full_prompt, _youtube_part(gemini_url)],
+                timeout=300,
+                media_resolution=GEMINI_LOWRES_VALUE if use_lowres else "",
+            )
         except Exception as e:
             native_error = e
             logger.warning(f"Gemini native YouTube mode '{mode}' failed for {gemini_url}: {e}")
@@ -714,12 +690,12 @@ def _summarise_gemini(url: str, model_name: str, output_modes: list[str], langua
                         gemini_url,
                         mode,
                     )
-                    sections[mode] = _generate_gemini_rest(
+                    sections[mode] = _gemini_generate(
+                        client,
                         model_id,
-                        full_prompt,
-                        gemini_url,
+                        [full_prompt, _youtube_part(gemini_url)],
+                        timeout=300,
                         media_resolution=GEMINI_LOWRES_VALUE,
-                        timeout=180,
                     )
                     logger.info(
                         "Gemini low media resolution retry succeeded for mode '%s' url=%s",
@@ -743,8 +719,7 @@ def _summarise_gemini(url: str, model_name: str, output_modes: list[str], langua
                     f"---\n{transcript_excerpt}\n---\n\n"
                     f"Task: {prompt}{lang_instruction}"
                 )
-                response = model.generate_content(fallback_prompt, request_options={"timeout": 90})
-                sections[mode] = response.text.strip()
+                sections[mode] = _gemini_generate(client, model_id, fallback_prompt, timeout=120)
                 logger.info(f"Gemini transcript fallback succeeded for mode '{mode}' url={gemini_url}")
             except Exception as fallback_error:
                 logger.warning(f"Gemini transcript fallback failed for {gemini_url}: {fallback_error}")
@@ -754,24 +729,24 @@ def _summarise_gemini(url: str, model_name: str, output_modes: list[str], langua
 
 
 def _summarise_gemini_transcript(transcript: str, context_label: str, model_name: str, output_modes: list[str], language: str = "") -> dict:
-    genai = _gemini_client()
-    model_id = "gemini-2.5-pro" if model_name == "gemini-pro" else "gemini-2.5-flash"
-    model = genai.GenerativeModel(model_id)
+    client = _gemini_client()
+    model_id = _gemini_model_id(model_name)
     transcript_excerpt = _transcript_text_excerpt(transcript)
     lang_instruction = f"\n\nIMPORTANT: Write your entire response in {language}." if language else ""
 
     sections = {}
     for mode in output_modes:
         prompt = MODE_PROMPTS.get(mode, f"Provide {mode} for this video.")
-        response = model.generate_content(
+        sections[mode] = _gemini_generate(
+            client,
+            model_id,
             (
                 f"Here is the transcript of a YouTube video segment ({context_label}):\n\n"
                 f"---\n{transcript_excerpt}\n---\n\n"
                 f"Task: {prompt}{lang_instruction}"
             ),
-            request_options={"timeout": 90},
+            timeout=120,
         )
-        sections[mode] = (response.text or "").strip()
     return sections
 
 

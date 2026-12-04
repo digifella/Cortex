@@ -68,84 +68,69 @@ def test_fetch_duration_from_watch_page(monkeypatch):
     assert yt._fetch_youtube_duration_seconds_from_watch_page("qpEZoK2JmOg") == 3805
 
 
-def test_long_youtube_uses_lowres_gemini_rest(monkeypatch):
+def _fake_generate(calls, reply):
+    def fake(client, model_id, contents, *, timeout=0, media_resolution=""):
+        calls.append({"model_id": model_id, "timeout": timeout, "media_resolution": media_resolution,
+                      "youtube_url": contents[1].file_data.file_uri if isinstance(contents, list) else None})
+        return reply(len(calls))
+    return fake
+
+
+def test_long_youtube_uses_lowres(monkeypatch):
     calls = []
-
-    class FakeGenAI:
-        class GenerativeModel:
-            def __init__(self, model_id):
-                self.model_id = model_id
-
-            def generate_content(self, *args, **kwargs):
-                raise AssertionError("low-res long videos should use the REST path")
-
-    monkeypatch.setattr(yt, "_gemini_client", lambda: FakeGenAI)
+    monkeypatch.setattr(yt, "_gemini_client", lambda: object())
     monkeypatch.setattr(yt, "_fetch_youtube_duration_seconds", lambda url: 63 * 60)
+    monkeypatch.setattr(yt, "_gemini_generate", _fake_generate(calls, lambda n: "Long video summary"))
 
-    def fake_rest(model_id, prompt, youtube_url, *, media_resolution="", timeout=0):
-        calls.append({
-            "model_id": model_id,
-            "youtube_url": youtube_url,
-            "media_resolution": media_resolution,
-            "timeout": timeout,
-        })
-        return "Long video summary"
-
-    monkeypatch.setattr(yt, "_generate_gemini_rest", fake_rest)
-
-    result = yt._summarise_gemini(
-        "https://youtu.be/qpEZoK2JmOg?si=tracking",
-        "gemini-flash",
-        ["summary"],
-    )
+    result = yt._summarise_gemini("https://youtu.be/qpEZoK2JmOg?si=tracking", "gemini-flash", ["summary"])
 
     assert result["summary"] == "Long video summary"
     assert calls == [{
-        "model_id": "gemini-2.5-flash",
+        "model_id": "gemini-3.8-flash",
         "youtube_url": "https://www.youtube.com/watch?v=qpEZoK2JmOg",
         "media_resolution": "MEDIA_RESOLUTION_LOW",
-        "timeout": 180,
+        "timeout": 300,
     }]
 
 
 def test_timeout_retries_lowres_when_duration_lookup_misses(monkeypatch):
     calls = []
-
-    class FakeGenAI:
-        class GenerativeModel:
-            def __init__(self, model_id):
-                self.model_id = model_id
-
-            def generate_content(self, *args, **kwargs):
-                raise RuntimeError("504 The request timed out. Please try again.")
-
-    monkeypatch.setattr(yt, "_gemini_client", lambda: FakeGenAI)
+    monkeypatch.setattr(yt, "_gemini_client", lambda: object())
     monkeypatch.setattr(yt, "_fetch_youtube_duration_seconds", lambda url: None)
 
-    def fake_rest(model_id, prompt, youtube_url, *, media_resolution="", timeout=0):
-        calls.append({
-            "model_id": model_id,
-            "youtube_url": youtube_url,
-            "media_resolution": media_resolution,
-            "timeout": timeout,
-        })
+    def reply(n):
+        if n == 1:
+            raise RuntimeError("504 DEADLINE_EXCEEDED")
         return "Recovered via low-res retry"
 
-    monkeypatch.setattr(yt, "_generate_gemini_rest", fake_rest)
+    monkeypatch.setattr(yt, "_gemini_generate", _fake_generate(calls, reply))
 
-    result = yt._summarise_gemini(
-        "https://youtu.be/WajgNhbbeHM?si=tracking",
-        "gemini-flash",
-        ["summary"],
-    )
+    result = yt._summarise_gemini("https://youtu.be/WajgNhbbeHM?si=tracking", "gemini-flash", ["summary"])
 
     assert result["summary"] == "Recovered via low-res retry"
-    assert calls == [{
-        "model_id": "gemini-2.5-flash",
-        "youtube_url": "https://www.youtube.com/watch?v=WajgNhbbeHM",
-        "media_resolution": "MEDIA_RESOLUTION_LOW",
-        "timeout": 180,
-    }]
+    assert [c["media_resolution"] for c in calls] == ["", "MEDIA_RESOLUTION_LOW"]
+    assert {c["model_id"] for c in calls} == {"gemini-3.8-flash"}
+
+
+def test_gemini_generate_falls_back_to_flash_lite_when_busy_or_out_of_quota():
+    class Models:
+        def __init__(self):
+            self.seen = []
+
+        def generate_content(self, model, contents, config):
+            self.seen.append(model)
+            if model == "gemini-3.8-flash":
+                raise RuntimeError("503 UNAVAILABLE. This model is currently experiencing high demand.")
+            return type("R", (), {"text": " fallback text "})()
+
+    client = type("C", (), {"models": Models()})()
+    assert yt._gemini_generate(client, "gemini-3.8-flash", "hi") == "fallback text"
+    assert client.models.seen == ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+
+
+def test_gemini_model_ids():
+    assert yt._gemini_model_id("gemini-flash") == "gemini-3.8-flash"
+    assert yt._gemini_model_id("gemini-pro") == "gemini-pro-latest"
 
 
 def test_build_report_includes_report_title_and_clip_metadata():
@@ -344,7 +329,7 @@ def test_handle_returns_rich_output_data(monkeypatch):
 
     output_data = result["output_data"]
     assert output_data["provider"] == "Google"
-    assert output_data["model"] == "Gemini 2.5 Flash"
+    assert output_data["model"] == "Gemini 3.8 Flash"
     assert output_data["video_count"] == 1
     assert output_data["videos_processed"] == 1
     assert output_data["report_title"] == "Community Care Strategy Update"

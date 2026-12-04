@@ -30,7 +30,7 @@ STAGING = Path("/mnt/c/Users/paul/OneDrive - VentraIP Australia/Vault_OneDrive/P
 OWNER = "paul@project-143.com"
 SENDERS = {"paul@project-143.com"}
 CUTOVER = datetime.fromisoformat("2026-10-15T17:15:00+11:00")
-MODEL = "gemini-3.5-flash-lite"
+MODEL = youtube_summarise.GEMINI_MODELS["gemini-flash"]   # Paul 2026-12-05: best current free Flash (was 3.5 Flash-Lite)
 URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 
 
@@ -75,7 +75,7 @@ def _safe_message_key(message_id: str) -> str:
 
 
 def summarise_urls(urls: list[str]) -> dict:
-    """Use the supported Gemini SDK's native YouTube URL input, free-tier Flash-Lite."""
+    """Use the supported Gemini SDK's native YouTube URL input (Gemini 3.8 Flash; Flash-Lite if the quota runs out)."""
     from google import genai
     from google.genai import types
 
@@ -83,7 +83,7 @@ def summarise_urls(urls: list[str]) -> dict:
     if not key:
         raise RuntimeError("GOOGLE_API_KEY is unavailable")
     results = []
-    with genai.Client(api_key=key, http_options=types.HttpOptions(timeout=120000)) as client:
+    with genai.Client(api_key=key, http_options=types.HttpOptions(timeout=300000)) as client:
         for url in urls:
             metadata = youtube_summarise._fetch_youtube_metadata(url)
             extra_context = youtube_summarise._fetch_youtube_extra_context(url)
@@ -91,10 +91,13 @@ def summarise_urls(urls: list[str]) -> dict:
                 youtube_summarise.MODE_PROMPTS["summary"]
                 + "\nAttribute claims to the video or its speaker. Do not present them as independently verified facts."
             )
-            interaction = client.interactions.create(
-                model=MODEL,
-                input=[{"type": "text", "text": prompt}, {"type": "video", "uri": url}],
-            )
+            request = [{"type": "text", "text": prompt}, {"type": "video", "uri": url}]
+            try:
+                interaction = client.interactions.create(model=MODEL, input=request)
+            except Exception as exc:   # quota used up or model too busy: Flash-Lite still gives a summary
+                if not youtube_summarise._is_gemini_quota_error(exc):
+                    raise
+                interaction = client.interactions.create(model=youtube_summarise.GEMINI_QUOTA_FALLBACK, input=request)
             summary = (interaction.output_text or "").strip()
             if not summary:
                 raise RuntimeError(f"Gemini returned an empty summary for {url}")
