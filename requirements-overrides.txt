@@ -1,5 +1,5 @@
 # No overrides are required after the 2026-11-12 security refresh.
 # Streamlit 1.67.0 and the compatible Docling components now allow Pillow 13,
-# and Unstructured 0.27.37 allows filelock 4.2.1. Both safe versions are pinned
+# and Unstructured 0.27.37 allows filelock 4.3.0. Both safe versions are pinned
 # directly in requirements.txt. Keep this empty compatibility file for old
 # rebuild scripts that still reference it; do not downgrade to Pillow 12.
